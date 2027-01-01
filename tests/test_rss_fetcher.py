@@ -116,7 +116,7 @@ def test_mark_as_read_raises_logged_not_propagated():
         )
         with patch("fetchers.rss_fetcher.httpx.put", return_value=failing):
             # 例外が伝播しないこと
-            fetcher.mark_as_read([1, 2])
+            assert fetcher.mark_as_read([1, 2]) is False
 
 
 def test_mark_as_read_dry_run_skips_put():
@@ -124,7 +124,7 @@ def test_mark_as_read_dry_run_skips_put():
     with patch("fetchers.rss_fetcher.config", _fake_config()):
         fetcher = MinifluxFetcher(dry_run=True)
         with patch("fetchers.rss_fetcher.httpx.put") as mock_put:
-            fetcher.mark_as_read([1])
+            assert fetcher.mark_as_read([1]) is False
         mock_put.assert_not_called()
 
 

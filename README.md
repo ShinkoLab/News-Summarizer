@@ -184,6 +184,13 @@ Miniflux と Viewer のポートは既定でループバック（`127.0.0.1`）�
   写したもの。並べ替えたら合わせて更新する
 - 読み込むパスは `CATEGORIES_PATH` 環境変数で差し替えられる
 
+### 同じ RSS 記事の要約が何度も失敗するとき
+
+YAML で運用する場合は、`config.yaml` の `miniflux` に `max_summary_failures: 3` を
+追加すると、同じ記事で要約の応答を解釈できない状態が3回続いたとき、**要約を保存せずに
+既読にする**。次回以降、同じ記事を何度もモデルに送らずに済む。既定の `0` は無効。
+環境変数だけの構成では無効のまま。[数え方と再処理](docs/operations.md#rss-の要約失敗)も参照。
+
 ### Discord への投稿
 
 `.env` の `DISCORD_WEBHOOK_URL`（`config.yaml` なら `discord.webhook_url`）を設定すると、

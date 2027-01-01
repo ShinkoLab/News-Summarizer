@@ -159,6 +159,10 @@ def _inject_json_instruction(messages: list[dict], model_class) -> list[dict]:
     return messages
 
 
+class InvalidModelOutput(ValueError):
+    """The provider replied but the response could not supply the requested output."""
+
+
 def _extract_json(text: str, model_class):
     """プレーンテキストの応答から JSON を抽出して Pydantic モデルとしてパースする。"""
     # <think>...</think> ブロックを除去（Ollama thinking）
@@ -178,7 +182,7 @@ def _extract_json(text: str, model_class):
             if match:
                 json_str = match.group(1)
             else:
-                raise ValueError(f"JSON が見つかりませんでした。応答の冒頭: {text[:300]}")
+                raise InvalidModelOutput(f"JSON が見つかりませんでした。応答の冒頭: {text[:300]}")
     return model_class.model_validate_json(json_str)
 
 
@@ -284,7 +288,7 @@ def _call_vertex_with_retry(client, completion_kwargs, stream: bool = False):
             if parsed is not None:
                 return model_class.model_validate(parsed)
             if not response.text:
-                raise ValueError("Vertex AIから空の応答が返されました。")
+                raise InvalidModelOutput("Vertex AIから空の応答が返されました。")
             return model_class.model_validate_json(response.text)
         except Exception as e:
             last_error = e
@@ -333,7 +337,7 @@ def _call_structured_with_retry(client, completion_kwargs, stream: bool = False)
 
         parsed = response.choices[0].message.parsed
         if not parsed:
-            raise ValueError("Failed to parse the structured output from LLM.")
+            raise InvalidModelOutput("Failed to parse the structured output from LLM.")
         if not stream:
             _log_usage(response, completion_kwargs.get("model", ""))
         return parsed
@@ -417,7 +421,7 @@ def _call_responses_structured_with_retry(client, completion_kwargs, stream: boo
             response = client.responses.parse(**kwargs)
         parsed = response.output_parsed
         if not parsed:
-            raise ValueError("Failed to parse the structured output from LLM.")
+            raise InvalidModelOutput("Failed to parse the structured output from LLM.")
         if not stream:
             _log_usage(response, kwargs.get("model", ""))
         return parsed

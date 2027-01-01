@@ -14,6 +14,8 @@ from typing import Literal
 import httpx
 import numpy as np
 from tqdm import tqdm
+from openai import ContentFilterFinishReasonError, LengthFinishReasonError
+from pydantic import ValidationError
 
 from config import AppConfig
 from logger import get_logger
@@ -29,6 +31,7 @@ from outputs.delivery import (
     MAX_PENDING, DeliveryTooLarge, describe_delivery_error, describe_failure, drain_deliveries, new_delivery,
 )
 from summarizer.grouper import group_articles, group_summaries
+from summarizer import llm_client
 from summarizer.summarizer import summarize_article
 from summarizer.digest import generate_digest
 
@@ -287,8 +290,17 @@ def unify_group_categories(
     return changed
 
 
+def _ack_exhausted(db, fetcher: MinifluxFetcher, ids: list[int]) -> None:
+    """Confirm read status before forgetting the cap, even across restarts."""
+    if ids:
+        logger.warning("要約失敗の上限に達したRSS記事を既読化します (ID: %s)。", ids)
+        if fetcher.mark_as_read(ids):
+            for entry_id in ids:
+                db.set_rss_failures(entry_id, 0)
+
+
 def summarize_all(
-    articles: list[Article], options: RunOptions
+    articles: list[Article], options: RunOptions, *, invalid_rss: set[int] | None = None,
 ) -> list[tuple[Article, ArticleSummary]]:
     """Summarize each article; skip failures with per-article error isolation."""
     pairs: list[tuple[Article, ArticleSummary]] = []
@@ -304,6 +316,12 @@ def summarize_all(
             summary = summarize_article(article, stream=options.stream)
             pairs.append((article, summary))
         except Exception as e:
+            # 通信・認証・レート制限などを記事の失敗として数えない。
+            bad_output = isinstance(
+                e, (llm_client.InvalidModelOutput, ContentFilterFinishReasonError, LengthFinishReasonError)
+            ) or (isinstance(e, ValidationError) and e.title == ArticleSummary.__name__)
+            if bad_output and invalid_rss is not None and article.source_type == "rss":
+                invalid_rss.add(int(article.source_id))
             logger.error(
                 "記事要約中にエラーが発生しました (ID: %s): %s",
                 article.source_id,
@@ -628,6 +646,20 @@ def run_pipeline(config: AppConfig, options: RunOptions) -> None:
         if rss_fetcher is not None and dedup.rss_ids_to_mark_read:
             rss_fetcher.mark_as_read(dedup.rss_ids_to_mark_read)
 
+        limit = config.miniflux.max_summary_failures if config.miniflux and not options.dry_run else 0
+        counts: dict[int, int] = {}
+        if limit and rss_fetcher is not None:
+            # 既読化に失敗した記事は、要約も処理枠の消費もせずに既読化だけ再試行する。
+            counts = db.rss_failure_counts(
+                [int(a.source_id) for a in articles if a.source_type == "rss"]
+            )
+            exhausted = {key for key, count in counts.items() if count >= limit}
+            if exhausted:
+                _ack_exhausted(db, rss_fetcher, sorted(exhausted))
+                articles = [
+                    a for a in articles if a.source_type != "rss" or int(a.source_id) not in exhausted
+                ]
+
         if dedup.already_processed:
             logger.info("処理済み記事を%d件除外しました。", dedup.already_processed)
         if dedup.duplicate_urls:
@@ -670,7 +702,7 @@ def run_pipeline(config: AppConfig, options: RunOptions) -> None:
         # Keep retries untouched if the stage aborts, including cancellation.
         total_failure = True
         try:
-            save_result = _process(articles, db, options, rss_fetcher, config)
+            save_result = _process(articles, db, options, rss_fetcher, config, counts, limit)
             total_failure = options.run_db and not save_result.saved
         except RunFailedError as e:
             total_failure = True
@@ -715,9 +747,30 @@ def _process(
     articles: list[Article], db, options: RunOptions,
     rss_fetcher: MinifluxFetcher | None,
     config: AppConfig,
+    counts: dict[int, int],
+    limit: int,
 ) -> SaveResult:
     """Summarize → group → digest → output. Returns what was persisted."""
-    pairs = summarize_all(articles, options)
+    invalid_rss: set[int] = set()
+    pairs = summarize_all(articles, options, invalid_rss=invalid_rss if limit else None)
+    counter_error = None
+    try:
+        if limit and rss_fetcher is not None:
+            # 要約の成功で連続失敗は切れる。保存・配信の失敗は別扱い。
+            for article, _ in pairs:
+                if article.source_type == "rss" and int(article.source_id) in counts:
+                    db.set_rss_failures(int(article.source_id), 0)
+            exhausted = []
+            for entry_id in sorted(invalid_rss):
+                failures = counts.get(entry_id, 0) + 1
+                db.set_rss_failures(entry_id, failures)
+                if failures >= limit:
+                    exhausted.append(entry_id)
+            _ack_exhausted(db, rss_fetcher, exhausted)
+    except Exception as e:
+        # カウンターだけの障害で、すでに要約した他の記事を失わない。
+        logger.error("RSS失敗回数の更新に失敗しました (%s)。", describe_failure(e))
+        counter_error = e
     if not pairs:
         raise RunFailedError(
             f"{len(articles)}件の記事を要約しようとしましたが、1件も成功しませんでした。"
@@ -746,4 +799,7 @@ def _process(
         ]
         digest = DigestResult(overview="", categories=[], total_articles=len(pairs))
 
-    return persist_and_publish(summaries, digest, embeddings, db, options, rss_fetcher)
+    result = persist_and_publish(summaries, digest, embeddings, db, options, rss_fetcher)
+    if counter_error is not None:
+        raise RunFailedError("RSS失敗回数の更新に失敗しました。", saved_result=result) from counter_error
+    return result

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Optional `miniflux.max_summary_failures` cap for RSS entries that repeatedly produce invalid summaries. Disabled by default.
+
 ## [2.9.1] - 2026-11-15
 
 ### Changed

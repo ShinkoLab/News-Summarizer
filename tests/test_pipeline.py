@@ -7,7 +7,8 @@ from unittest.mock import MagicMock, patch, call
 
 import pytest
 
-from config import AppConfig, LLMConfig, SummarizerConfig, DiscordConfig, EmailConfig
+from config import MinifluxConfig, AppConfig, LLMConfig, SummarizerConfig, DiscordConfig, EmailConfig
+from summarizer import llm_client
 from models import (
     Article,
     ArticleSummary,
@@ -1523,3 +1524,111 @@ class TestDurableDeliveryRecovery:
                 if handler not in handlers:
                     root.removeHandler(handler)
                     handler.close()
+
+
+def test_rss_retry_limit_survives_restarts_and_failed_ack(tmp_path, minimal_config):
+    from outputs.database import Database
+
+    minimal_config.miniflux = MinifluxConfig(
+        base_url="https://example.org", api_key="demo", max_summary_failures=2
+    )
+    path = tmp_path / "rss.db"
+    rss = MagicMock()
+    rss.fetch.return_value = [_make_article("47")]
+    rss.mark_as_read.side_effect = [False, True]
+    with (
+        patch("pipeline.create_database", side_effect=lambda **_: Database(path)),
+        patch("pipeline.MinifluxFetcher", return_value=rss),
+        patch("pipeline.summarize_article", side_effect=llm_client.InvalidModelOutput("bad output")) as summarize,
+    ):
+        options = RunOptions(sources=frozenset({"rss"}))
+        with pytest.raises(RunFailedError):
+            run_pipeline(minimal_config, options)
+        rss.mark_as_read.assert_not_called()
+        assert Database(path).rss_failure_counts([47]) == {47: 1}
+        with pytest.raises(RunFailedError):
+            run_pipeline(minimal_config, options)
+        assert Database(path).rss_failure_counts([47]) == {47: 2}
+        run_pipeline(minimal_config, options)
+        assert summarize.call_count == 2
+        assert rss.mark_as_read.call_args_list == [call([47]), call([47])]
+        assert Database(path).rss_failure_counts([47]) == {}
+        assert not Database(path).is_article_processed("rss", "47")
+
+
+@pytest.mark.parametrize("error", [TimeoutError(), ValueError("invalid configuration")])
+def test_rss_infrastructure_errors_do_not_consume_attempts(minimal_config, error):
+    minimal_config.miniflux = MinifluxConfig(
+        base_url="https://example.org", api_key="demo", max_summary_failures=1
+    )
+    db = _make_db()
+    db.rss_failure_counts.return_value = {}
+    with pytest.raises(RunFailedError):
+        _run_with_patches(minimal_config, RunOptions(), [_make_article()], [error], db_mock=db)
+    db.set_rss_failures.assert_not_called()
+
+
+def test_rss_failure_reset_and_email_isolation(minimal_config):
+    minimal_config.miniflux = MinifluxConfig(
+        base_url="https://example.org", api_key="demo", max_summary_failures=3
+    )
+    db = _make_db()
+    db.rss_failure_counts.return_value = {1: 1}
+    broken = llm_client.InvalidModelOutput("bad output")
+    _run_with_patches(
+        minimal_config, RunOptions(), [_make_article(), _make_article("2"), _make_article("uid", "email")],
+        [_make_summary(), broken, broken], db_mock=db,
+    )
+    db.rss_failure_counts.assert_called_once_with([1, 2])
+    assert db.set_rss_failures.call_args_list == [call(1, 0), call(2, 1)]
+
+
+@pytest.mark.parametrize("dry_run, limit", [(False, 0), (True, 1)])
+def test_rss_limit_is_opt_in_and_never_applies_in_dry_run(minimal_config, dry_run, limit):
+    minimal_config.miniflux = MinifluxConfig(
+        base_url="https://example.org", api_key="demo", max_summary_failures=limit
+    )
+    db = _make_db()
+    with pytest.raises(RunFailedError):
+        _run_with_patches(
+            minimal_config, RunOptions(dry_run=dry_run, forced_outputs=frozenset({"db"})),
+            [_make_article()], [llm_client.InvalidModelOutput("bad output")], db_mock=db,
+        )
+    db.rss_failure_counts.assert_not_called()
+    db.set_rss_failures.assert_not_called()
+
+
+def test_rss_counter_error_preserves_other_summaries(minimal_config):
+    minimal_config.miniflux = MinifluxConfig(
+        base_url="https://example.org", api_key="demo", max_summary_failures=1
+    )
+    db = _make_db()
+    db.rss_failure_counts.return_value = {}
+    db.set_rss_failures.side_effect = OSError("counter unavailable")
+    with pytest.raises(RunFailedError, match="RSS失敗回数") as exc:
+        _run_with_patches(
+            minimal_config, RunOptions(), [_make_article(), _make_article("2")],
+            [_make_summary(), llm_client.InvalidModelOutput("bad output")], db_mock=db,
+        )
+    assert exc.value.saved_result.saved == [("rss", "1")]
+
+
+def test_rss_malformed_responses_use_real_output_parser(minimal_config):
+    from summarizer.llm_client import _extract_json
+
+    minimal_config.miniflux = MinifluxConfig(
+        base_url="https://example.org", api_key="demo", max_summary_failures=3
+    )
+    db = _make_db()
+    db.rss_failure_counts.return_value = {}
+    errors = []
+    for text in ["not JSON", '{"title":"incomplete"}']:
+        with pytest.raises(ValueError) as exc:
+            _extract_json(text, ArticleSummary)
+        errors.append(exc.value)
+    with pytest.raises(RunFailedError):
+        _run_with_patches(
+            minimal_config, RunOptions(), [_make_article(), _make_article("2")],
+            errors, db_mock=db,
+        )
+    assert db.set_rss_failures.call_args_list == [call(1, 1), call(2, 1)]

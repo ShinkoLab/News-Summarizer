@@ -23,7 +23,7 @@
 ### `SaveResult`（保存の結果）
 
 `save_batch()` が返す。Firestore は保存を複数のコミットに分けるので、一部の記事だけが保存される
-ことがある。既読化とメールの処理済みの記録は、`saved` に入った記事だけに行う。
+ことがある。保存に伴う既読化とメールの処理済みの記録は、`saved` に入った記事だけに行う。
 
 | フィールド | 内容 |
 | --- | --- |
@@ -97,6 +97,12 @@ CREATE TABLE article_summaries (
     embedding TEXT                      -- Embedding モードのとき、ベクトルの JSON 配列
 );
 
+-- RSS の連続失敗回数。記事本文は保存しない
+CREATE TABLE rss_summary_failures (
+    entry_id INTEGER PRIMARY KEY,
+    failures INTEGER NOT NULL
+);
+
 -- 処理済みのメール
 CREATE TABLE processed_emails (
     uidl TEXT PRIMARY KEY,
@@ -127,6 +133,7 @@ Google Cloud 構成では、同じ内容を次のコレクションに保存す�
 | `articleSummaries` | `(source_type, source_id)` の SHA-256 | SQLite の `article_summaries` と同じ項目 |
 | `articleUrls` | `url_key` | 処理済みの URL。重複判定に使う |
 | `processedEmails` | UIDL の SHA-256 | 処理済みのメール |
+| `rssSummaryFailures` | Miniflux のエントリ ID（10進文字列） | 連続失敗回数 `failures`。要約成功または上限到達後の既読化成功で削除 |
 | `emailAttempts` | UIDL の SHA-256 | 保存できなかったメールの試行回数 |
 | `discordOutbox` | 配信 UUID | SQLite の `discord_outbox` と同じ項目（`id` も格納） |
 | `pipelineLocks` | `current` | 実行ロック（[運用](operations.md#二重実行の防止)） |

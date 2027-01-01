@@ -133,12 +133,13 @@ class MinifluxFetcher(BaseFetcher):
 
         return articles
 
-    def mark_as_read(self, entry_ids: List[int]):
+    def mark_as_read(self, entry_ids: List[int]) -> bool:
+        """Miniflux が既読化を受け付けたときだけ True を返す。"""
         if not entry_ids:
-            return
+            return False
         if self.dry_run:
             logger.info("[Dry-Run] 既読化をスキップしました")
-            return
+            return False
         url = f"{self.base_url}/v1/entries"
         payload = {
             "entry_ids": entry_ids,
@@ -149,3 +150,5 @@ class MinifluxFetcher(BaseFetcher):
             response.raise_for_status()
         except httpx.HTTPError as e:
             logger.error("Minifluxでの既読化に失敗しました: %s", e, exc_info=True)
+            return False
+        return True

@@ -48,6 +48,11 @@ class Database:
 
     def init_db(self):
         schema = """
+        CREATE TABLE IF NOT EXISTS rss_summary_failures (
+            entry_id INTEGER PRIMARY KEY,
+            failures INTEGER NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS discord_outbox (
             id TEXT PRIMARY KEY, batch_id INTEGER NOT NULL,
             payloads TEXT NOT NULL, next_payload INTEGER NOT NULL,
@@ -246,6 +251,27 @@ class Database:
             )
             conn.commit()
             logger.debug("メールを処理済みとしてマークしました (uidl: %s)", uidl)
+
+    def rss_failure_counts(self, entry_ids: list[int]) -> dict[int, int]:
+        if not entry_ids:
+            return {}
+        placeholders = ",".join("?" for _ in entry_ids)
+        with self.get_connection() as conn:
+            return dict(conn.execute(
+                f"SELECT entry_id, failures FROM rss_summary_failures WHERE entry_id IN ({placeholders})",
+                entry_ids,
+            ))
+
+    def set_rss_failures(self, entry_id: int, failures: int) -> None:
+        with self.get_connection() as conn:
+            if failures:
+                conn.execute(
+                    "INSERT INTO rss_summary_failures VALUES (?, ?) "
+                    "ON CONFLICT(entry_id) DO UPDATE SET failures = excluded.failures",
+                    (entry_id, failures),
+                )
+            else:
+                conn.execute("DELETE FROM rss_summary_failures WHERE entry_id = ?", (entry_id,))
 
     def record_email_attempt(self, uidl: str) -> int:
         """

@@ -308,12 +308,18 @@ the Viewer renders it under two headings.
 
 ### Deduplication
 
-- **RSS**: Miniflux API state. Entries are marked as read in two places, never in the fetcher
+- **RSS**: Miniflux API state. By default entries are marked as read in two places, never in the fetcher
   itself: everything `filter_new_articles()` drops (already stored **or** a duplicate URL) is
   marked immediately after the dedup filter (before any early return — the steady state is
   "everything filtered out", so deferring this would leave them unread forever), and newly
   persisted articles are marked from `persist_and_publish()` using `SaveResult.saved`. Both
-  paths no-op in `--dry-run` via `MinifluxFetcher.dry_run`
+  paths no-op in `--dry-run` via `MinifluxFetcher.dry_run`.
+  YAML-only `miniflux.max_summary_failures` (default 0, disabled) adds a third path:
+  count invalid summary outputs once per attempted RSS entry, clear on a successful
+  summary, and mark exhausted entries read without a summary. Store counts in
+  `rss_summary_failures` (SQLite) / `rssSummaryFailures` (Firestore). Retry a failed
+  read acknowledgement before selection, without another LLM call. Never use these
+  counters during dry runs, even with forced DB output.
 - **Email**: UIDL tracking stored in the `processed_emails` table; messages are **not** deleted from
   the server by default. Because a message that is fetched but not saved would be fully re-downloaded
   every run, `reconcile_email_attempts()` (`pipeline.py`) counts attempts in `email_attempts` /

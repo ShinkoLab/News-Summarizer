@@ -114,6 +114,8 @@ class MinifluxConfig(BaseModel):
     # summarizer.max_articles_per_run をいくら上げても、ここが下回っていれば
     # そちらは一度も発動しない。上限 1000 は Miniflux 側の MaxEntryLimit に合わせた。
     fetch_limit: int = Field(default=100, ge=1, le=1000)
+    # 0 の場合は、要約が失敗しても未読のまま次回に回す。
+    max_summary_failures: int = Field(default=0, ge=0, strict=True)
     # 本文は Miniflux からフル HTML で届き、タグ・属性が LLM 入力トークンの大半を
     # 占める（実測で記事あたり約 5,200 トークンが、テキスト化すると約 980）。
     # 要約品質に本文のマークアップは不要なのでテキスト化して送る。

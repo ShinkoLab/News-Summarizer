@@ -269,3 +269,23 @@ def test_batch_document_failure_reports_no_batch_id():
     # 記事は保存されているので既読化してよい。バッチIDは無い。
     assert result.batch_id is None
     assert len(result.saved) == 2
+
+
+def test_rss_summary_failure_state_is_separate_from_saved_articles():
+    with patch("outputs.firestore_database.firestore.Client") as client:
+        db = FirestoreDatabase()
+    collection = client.return_value.collection
+    ref = collection.return_value.document
+    db.set_rss_failures(71, 2)
+    collection.assert_called_once_with("rssSummaryFailures")
+    ref.assert_called_once_with("71")
+    ref.return_value.set.assert_called_once_with({"failures": 2})
+
+    found = MagicMock(id="71", exists=True)
+    found.to_dict.return_value = {"failures": 2}
+    client.return_value.get_all.return_value = [MagicMock(id="9", exists=False), found]
+    assert db.rss_failure_counts([71, 9]) == {71: 2}
+    db.set_rss_failures(71, 0)
+    ref.return_value.delete.assert_called_once_with()
+    assert db.rss_failure_counts([]) == {}
+    client.return_value.get_all.assert_called_once()

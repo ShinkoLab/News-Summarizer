@@ -92,6 +92,23 @@ class FirestoreDatabase:
         ref.set({"uidl": uidl, "processed_at": datetime.now(UTC)})
         logger.debug("メールを処理済みとしてマークしました (uidl: %s)", uidl)
 
+    def rss_failure_counts(self, entry_ids: list[int]) -> dict[int, int]:
+        if not entry_ids:
+            return {}
+        collection = self.client.collection("rssSummaryFailures")
+        refs = [collection.document(str(entry_id)) for entry_id in entry_ids]
+        return {
+            int(doc.id): int(doc.to_dict()["failures"])
+            for doc in self.client.get_all(refs) if doc.exists
+        }
+
+    def set_rss_failures(self, entry_id: int, failures: int) -> None:
+        ref = self.client.collection("rssSummaryFailures").document(str(entry_id))
+        if failures:
+            ref.set({"failures": failures})
+        else:
+            ref.delete()
+
     def record_email_attempt(self, uidl: str) -> int:
         """UIDLの試行回数を1つ増やし、増加後の回数を返す。"""
         ref = self.client.collection("emailAttempts").document(make_document_id(uidl))
